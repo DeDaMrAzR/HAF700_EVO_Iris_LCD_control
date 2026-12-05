@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import ctypes
+import json
+import math
 import sys
 import threading
 import tkinter as tk
@@ -52,7 +54,7 @@ from windows_cpu_counters import read_once as read_windows_cpu_counters
 from windows_startup import is_enabled as startup_is_enabled, set_enabled as set_startup_enabled
 from tray_controller import TrayController, available as tray_available
 from log_housekeeping import cleanup_candidates, remove_candidates
-from version import __version__
+from version import LOCAL_TEST, __version__
 
 FREQUENCY_MODE = "CPU frequency"
 GPU_FREQUENCY_MODE = "GPU frequency"
@@ -96,7 +98,8 @@ class HafApp(tk.Tk):
                 "DeDaMrAzR.HAF700EVO.IrisLCDControl"
             )
         super().__init__()
-        self.title(f"HAF 700 EVO Iris Control v{__version__}")
+        test_label = f" (test {LOCAL_TEST})" if LOCAL_TEST is not None else ""
+        self.title(f"HAF 700 EVO Iris Control v{__version__}{test_label}")
         # Seven live cards and the evidence log fit comfortably on the 1080p
         # development display at this size without forcing tiny fonts.
         self.geometry("1450x930")
@@ -105,9 +108,13 @@ class HafApp(tk.Tk):
         self._configure_styles()
         log_name = datetime.now().strftime("session_%Y%m%d_%H%M%S.jsonl")
         self.log_path = Path(__file__).parent / "logs" / log_name
-        self.device = HafDevice(EventLog(self.log_path, self._device_event))
         self.settings_path = Path(__file__).parent / "settings.json"
         self.settings = AppSettings.load(self.settings_path)
+        self.diagnostic_logging = tk.BooleanVar(value=self.settings.diagnostic_logging)
+        self._log_expiry_id: str | None = None
+        self.device = HafDevice(EventLog(
+            self.log_path, self._device_event, enabled=self.settings.diagnostic_logging,
+        ))
         self.mode = tk.StringVar(value=FREQUENCY_MODE)
         self.value = tk.IntVar(value=1500)
         self.status = tk.StringVar(value="Disconnected - no device action has occurred")
@@ -163,7 +170,8 @@ class HafApp(tk.Tk):
         self.status.trace_add("write", self._status_changed)
         self._append_activity(self.status.get())
         self._append_activity(f"Target: {TARGET_SERIAL}")
-        self._append_activity(f"Session log: {self.log_path.name}")
+        if self.settings.diagnostic_logging:
+            self._apply_diagnostic_logging()
         self.protocol("WM_DELETE_WINDOW", self._window_close_requested)
         self.after(500, self._apply_launch_preferences)
 
@@ -488,7 +496,7 @@ class HafApp(tk.Tk):
         advanced.columnconfigure(1, weight=1)
 
         preferences = ttk.LabelFrame(
-            right, text="Startup and window", padding=12, style="Section.TLabelframe"
+            right, text="Preferences", padding=12, style="Section.TLabelframe"
         )
         preferences.pack(fill="x", pady=(0, 14))
         ttk.Checkbutton(preferences, text="Start minimized", variable=self.start_minimized).grid(row=0, column=0, sticky="w")
@@ -505,11 +513,12 @@ class HafApp(tk.Tk):
         ttk.Button(preferences, text="Clean old logs...", command=self._clean_old_logs).grid(
             row=3, column=0, sticky="w", pady=(8, 0)
         )
-        ttk.Label(
+        ttk.Checkbutton(
             preferences,
-            text="Keeps 10 sessions, 5 helper streams and 5 probes",
-            style="Subtitle.TLabel",
-        ).grid(row=3, column=1, columnspan=2, sticky="w", padx=(14, 0), pady=(8, 0))
+            text="Save diagnostic logs (48 hours)",
+            variable=self.diagnostic_logging,
+            command=self._apply_diagnostic_logging,
+        ).grid(row=3, column=1, sticky="w", padx=(14, 0), pady=(8, 0))
         preferences.columnconfigure(1, weight=1)
 
         activity = ttk.LabelFrame(
@@ -1084,9 +1093,9 @@ class HafApp(tk.Tk):
 
     def _read_cpu_sensors_worker(self) -> None:
         try:
-            _snapshot, summary, evidence_path = read_once_elevated()
+            snapshot, summary = read_once_elevated()
             windows_counters = read_windows_cpu_counters()
-            self.after(0, self._show_cpu_sensor_summary, summary, evidence_path, windows_counters)
+            self.after(0, self._show_cpu_sensor_summary, summary, snapshot, windows_counters)
         except Exception as exc:
             self.after(0, self.sensor_status.set, f"Sensor read failed: {exc}")
             self.after(0, self._append_activity, f"CPU sensor probe failed: {exc}")
@@ -1096,7 +1105,7 @@ class HafApp(tk.Tk):
     def _show_cpu_sensor_summary(
         self,
         summary: dict[str, object],
-        evidence_path: Path,
+        snapshot: dict,
         windows_counters: dict[str, object],
     ) -> None:
         total = summary.get("cpu_total") or {}
@@ -1118,7 +1127,18 @@ class HafApp(tk.Tk):
             f"LHM CPU: {summary.get('hardware_name')} | sensors={summary.get('sensor_count')} | "
             f"elevated={elevated}"
         )
-        self._append_activity(f"Sensor evidence: {evidence_path.name}")
+        if self.diagnostic_logging.get():
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            log_dir = self.log_path.parent
+            try:
+                log_dir.mkdir(parents=True, exist_ok=True)
+                probe_path = log_dir / f"cpu_probe_{stamp}.jsonl"
+                counters_path = log_dir / f"windows_cpu_counters_{stamp}.json"
+                probe_path.write_text(json.dumps(snapshot) + "\n", encoding="utf-8")
+                counters_path.write_text(json.dumps(windows_counters, indent=2) + "\n", encoding="utf-8")
+                self._append_activity(f"Sensor evidence: {probe_path.name}, {counters_path.name}")
+            except OSError as exc:
+                self._append_activity(f"Could not save sensor evidence: {exc}")
         self._append_activity(
             f"CPU readings: load={cpu_load}% package={package_temp} C "
             f"core_average={core_average_temp} C mean_clock={average_clock} MHz"
@@ -1133,9 +1153,6 @@ class HafApp(tk.Tk):
         self._append_activity(
             f"Frequency estimates: active={windows_counters.get('active_frequency_estimate_mhz')} MHz "
             f"throughput_equivalent={throughput_equivalent} MHz (not a clock reading)"
-        )
-        self._append_activity(
-            f"Windows counter evidence: {Path(str(windows_counters.get('evidence_path'))).name}"
         )
         if package_temp is None or average_clock is None:
             self._append_activity(
@@ -1369,6 +1386,7 @@ class HafApp(tk.Tk):
             self.settings.start_minimized = self.start_minimized.get()
             self.settings.auto_connect = self.auto_connect.get()
             self.settings.auto_start_lhm = self.auto_start_lhm.get()
+            self.settings.diagnostic_logging = self.diagnostic_logging.get()
             self.settings.minimize_to_tray = self.minimize_to_tray.get() and tray_available()
             if self.settings.minimize_to_tray:
                 self._ensure_tray()
@@ -1398,12 +1416,29 @@ class HafApp(tk.Tk):
         except Exception as exc:
             messagebox.showerror("Could not save preferences", str(exc))
 
+    def _apply_diagnostic_logging(self) -> None:
+        enabled = self.diagnostic_logging.get()
+        self.device.log.set_enabled(enabled)
+        if self._log_expiry_id is not None:
+            self.after_cancel(self._log_expiry_id)
+            self._log_expiry_id = None
+        if enabled:
+            self._expire_diagnostic_logs()
+            self._append_activity(f"Diagnostic logging enabled: {self.log_path.name}")
+        else:
+            self._append_activity("Diagnostic logging disabled")
+
+    def _expire_diagnostic_logs(self) -> None:
+        try:
+            delay = self.device.log.expire()
+        except OSError as exc:
+            self._append_activity(f"Could not expire diagnostic logs: {exc}")
+            delay = 60
+        self._log_expiry_id = self.after(max(1, math.ceil(delay * 1000)), self._expire_diagnostic_logs)
+
     def _clean_old_logs(self) -> None:
         """Preview exact retention targets and require confirmation to delete."""
-        protected = [self.log_path]
-        if self._lhm_stream is not None:
-            protected.extend((self._lhm_stream.output_path, self._lhm_stream.stop_path))
-        candidates = cleanup_candidates(Path(__file__).parent / "logs", protected=tuple(protected))
+        candidates = cleanup_candidates(self.log_path.parent, protected=(self.log_path,))
         total_bytes = sum(path.stat().st_size for path in candidates if path.exists())
         if not candidates:
             messagebox.showinfo("Diagnostic logs", "No old logs exceed the retention limits.")
@@ -1412,7 +1447,7 @@ class HafApp(tk.Tk):
         if not messagebox.askyesno(
             "Clean old diagnostic logs?",
             f"Remove {len(candidates)} old workspace-local log files ({size_mb:.1f} MiB)?\n\n"
-            "The current session and active helper files are excluded. This cannot be undone.",
+            "The current session file is excluded. This cannot be undone.",
         ):
             self._append_activity("LOG CLEANUP canceled by user")
             return
@@ -1474,6 +1509,8 @@ class HafApp(tk.Tk):
 
     def _exit_application(self) -> None:
         self._exiting = True
+        if self._log_expiry_id is not None:
+            self.after_cancel(self._log_expiry_id)
         if self._connection_check_id is not None:
             self.after_cancel(self._connection_check_id)
             self._connection_check_id = None

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from tempfile import TemporaryDirectory, gettempdir
 from datetime import datetime
 from pathlib import Path
 
@@ -16,7 +17,6 @@ APP_DIR = Path(__file__).resolve().parent
 HELPER_DLL = APP_DIR / "sensor_helper" / "bin" / "Release" / "net8.0" / "HafCpuSensors.dll"
 ELEVATED_PROBE_SCRIPT = APP_DIR / "sensor_helper" / "run_elevated_probe.ps1"
 ELEVATED_STREAM_SCRIPT = APP_DIR / "sensor_helper" / "run_elevated_stream.ps1"
-LOG_DIR = APP_DIR / "logs"
 
 
 def select_load_weighted_frequency(snapshot: dict) -> int:
@@ -131,14 +131,18 @@ def read_once(timeout_seconds: float = 15.0) -> tuple[dict, dict[str, object]]:
     return snapshot, summarize_snapshot(snapshot)
 
 
-def read_once_elevated(timeout_seconds: float = 90.0) -> tuple[dict, dict[str, object], Path]:
-    """Request UAC only for the helper and return its file-backed snapshot."""
+def read_once_elevated(timeout_seconds: float = 90.0) -> tuple[dict, dict[str, object]]:
+    """Request UAC only for the helper and read its temporary snapshot."""
     if not HELPER_DLL.exists():
         raise RuntimeError(f"CPU sensor helper is not built: {HELPER_DLL}")
     if not ELEVATED_PROBE_SCRIPT.exists():
         raise RuntimeError(f"elevated probe launcher is missing: {ELEVATED_PROBE_SCRIPT}")
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-    output = LOG_DIR / f"cpu_probe_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.jsonl"
+    with TemporaryDirectory(prefix="haf_iris_probe_") as directory:
+        snapshot = _run_elevated_probe(Path(directory) / "snapshot.jsonl", timeout_seconds)
+    return snapshot, summarize_snapshot(snapshot)
+
+
+def _run_elevated_probe(output: Path, timeout_seconds: float) -> dict:
     result = subprocess.run(
         [
             "powershell.exe",
@@ -171,7 +175,7 @@ def read_once_elevated(timeout_seconds: float = 90.0) -> tuple[dict, dict[str, o
     snapshot = json.loads(lines[-1])
     if not snapshot.get("is_elevated"):
         raise RuntimeError("helper completed but did not obtain a genuinely elevated token")
-    return snapshot, summarize_snapshot(snapshot), output
+    return snapshot
 
 
 class ElevatedFrequencyStream:
@@ -179,11 +183,11 @@ class ElevatedFrequencyStream:
 
     def __init__(self) -> None:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        LOG_DIR.mkdir(parents=True, exist_ok=True)
-        self.output_path = LOG_DIR / f"lhm_telemetry_stream_{stamp}.jsonl"
-        self.stop_path = LOG_DIR / f"lhm_telemetry_stream_{stamp}.stop"
+        scratch = Path(gettempdir()) / f"haf_iris_live_{os.getpid()}_{stamp}"
+        self.output_path = scratch.with_suffix(".json")
+        self.stop_path = scratch.with_suffix(".stop")
         self.process: subprocess.Popen[str] | None = None
-        self._line_count = 0
+        self._last_snapshot = ""
 
     def start(self) -> None:
         if not HELPER_DLL.exists():
@@ -207,20 +211,18 @@ class ElevatedFrequencyStream:
     def read_new(self) -> list[dict]:
         if self.process is None:
             raise RuntimeError("LHM frequency stream has not been started")
-        if not self.output_path.exists():
-            if self.process.poll() is not None:
-                _stdout, stderr = self.process.communicate()
-                raise RuntimeError(stderr.strip() or f"elevated helper exited {self.process.returncode}")
+        if self.process.poll() is not None:
+            _stdout, stderr = self.process.communicate()
+            raise RuntimeError(stderr.strip() or f"elevated helper exited {self.process.returncode}")
+        try:
+            text = self.output_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             return []
-        text = self.output_path.read_text(encoding="utf-8")
-        lines = text.splitlines()
-        if text and not text.endswith(("\n", "\r")):
-            # The elevated helper may be midway through its append operation.
-            lines = lines[:-1]
-        lines = [line for line in lines if line.strip()]
-        new_lines = lines[self._line_count:]
-        self._line_count = len(lines)
-        return [json.loads(line) for line in new_lines]
+        if text == self._last_snapshot:
+            return []
+        snapshot = json.loads(text)
+        self._last_snapshot = text
+        return [snapshot]
 
     def stop(self, timeout_seconds: float = 0.0) -> None:
         self.stop_path.touch(exist_ok=True)
@@ -231,9 +233,7 @@ class ElevatedFrequencyStream:
                 # Do not force-kill an elevated helper from the normal GUI. It will
                 # observe the sentinel after its current two-second cycle.
                 pass
-            # The application session JSONL already contains every compact
-            # reading and transmitted frame. A normally completed helper file
-            # is redundant and was the largest source of log accumulation.
-            if self.process.poll() == 0:
+            if self.process.poll() is not None:
                 self.output_path.unlink(missing_ok=True)
+                self.output_path.with_suffix(".pending").unlink(missing_ok=True)
                 self.stop_path.unlink(missing_ok=True)

@@ -47,6 +47,7 @@ class AppSettings:
     auto_connect: bool = False
     auto_start_lhm: bool = False
     start_with_windows: bool = False
+    diagnostic_logging: bool = False
 
     @classmethod
     def load(cls, path: Path) -> "AppSettings":
@@ -79,6 +80,7 @@ class AppSettings:
                 auto_connect=bool(data.get("auto_connect", False)),
                 auto_start_lhm=bool(data.get("auto_start_lhm", False)),
                 start_with_windows=bool(data.get("start_with_windows", False)),
+                diagnostic_logging=data.get("diagnostic_logging") is True,
             )
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             return cls()

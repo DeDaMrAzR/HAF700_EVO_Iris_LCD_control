@@ -19,6 +19,7 @@ param(
 $arguments = @(
     ('"' + $HelperDll + '"'),
     '--compact-frequency',
+    '--latest',
     '--interval-ms',
     '2000',
     '--output',

@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import json
 import subprocess
-from datetime import datetime
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "sensor_helper" / "read_windows_cpu_counters.ps1"
-LOG_DIR = Path(__file__).resolve().parent / "logs"
 
 
 def calculate_estimates(nominal_mhz: float, performance_percent: float, utility_percent: float):
@@ -43,9 +41,4 @@ def read_once(timeout_seconds: float = 15.0) -> dict[str, object]:
     lines = [line for line in result.stdout.splitlines() if line.strip()]
     if not lines:
         raise RuntimeError("Windows CPU counter reader returned no JSON")
-    snapshot = json.loads(lines[-1])
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-    evidence_path = LOG_DIR / f"windows_cpu_counters_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.json"
-    evidence_path.write_text(json.dumps(snapshot, indent=2, sort_keys=True), encoding="utf-8")
-    snapshot["evidence_path"] = str(evidence_path)
-    return snapshot
+    return json.loads(lines[-1])

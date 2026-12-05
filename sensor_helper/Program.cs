@@ -14,6 +14,7 @@ string? outputPath = null;
 string? stopFile = null;
 int? ownerProcessId = null;
 bool compactFrequency = args.Contains("--compact-frequency", StringComparer.OrdinalIgnoreCase);
+bool latestOnly = args.Contains("--latest", StringComparer.OrdinalIgnoreCase);
 bool allTelemetry = args.Contains("--all-telemetry", StringComparer.OrdinalIgnoreCase);
 int intervalIndex = Array.FindIndex(args, value => value.Equals("--interval-ms", StringComparison.OrdinalIgnoreCase));
 if (intervalIndex >= 0)
@@ -119,14 +120,24 @@ do
             ? BuildTelemetrySnapshot(sensors)
             : new Snapshot(DateTimeOffset.Now, Environment.IsPrivilegedProcess, sensors.Count, sensors);
         string json = JsonSerializer.Serialize(snapshot, jsonOptions);
-        Console.WriteLine(json);
-        Console.Out.Flush();
-        if (outputPath is not null)
+        if (latestOnly && outputPath is not null)
         {
-            string? parent = Path.GetDirectoryName(Path.GetFullPath(outputPath));
-            if (!string.IsNullOrEmpty(parent))
-                Directory.CreateDirectory(parent);
-            File.AppendAllText(outputPath, json + Environment.NewLine);
+            // Publish a complete snapshot while keeping on-disk usage bounded.
+            string pendingPath = Path.ChangeExtension(outputPath, ".pending");
+            File.WriteAllText(pendingPath, json);
+            File.Move(pendingPath, outputPath, overwrite: true);
+        }
+        else
+        {
+            Console.WriteLine(json);
+            Console.Out.Flush();
+            if (outputPath is not null)
+            {
+                string? parent = Path.GetDirectoryName(Path.GetFullPath(outputPath));
+                if (!string.IsNullOrEmpty(parent))
+                    Directory.CreateDirectory(parent);
+                File.AppendAllText(outputPath, json + Environment.NewLine);
+            }
         }
     }
     catch (Exception exception)
@@ -147,7 +158,6 @@ do
 
 computer.Close();
 
-// The durable application session log already contains every compact sample.
 // Clean normal stream scratch files here as well as in Python so owner-death
 // shutdown still tidies up when the GUI is no longer alive to do it.
 if (compactFrequency && !once)
@@ -155,7 +165,11 @@ if (compactFrequency && !once)
     try
     {
         if (outputPath is not null)
+        {
             File.Delete(outputPath);
+            if (latestOnly)
+                File.Delete(Path.ChangeExtension(outputPath, ".pending"));
+        }
         if (stopFile is not null)
             File.Delete(stopFile);
     }

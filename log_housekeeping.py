@@ -6,7 +6,46 @@
 
 from __future__ import annotations
 
+import json
+import time
+from datetime import datetime
 from pathlib import Path
+
+MAX_LOG_AGE_SECONDS = 2 * 24 * 60 * 60
+LOG_PATTERNS = (
+    "session_*.jsonl",
+    "lhm_frequency_stream_*.jsonl",
+    "lhm_telemetry_stream_*.jsonl",
+    "cpu_probe_*.jsonl",
+    "windows_cpu_counters_*.json",
+)
+
+
+def expire_logs(log_dir: Path) -> float:
+    """Remove expired log files and return seconds until the next check."""
+    now = time.time()
+    next_check = now + 3600  # Discover new files and allow for clock changes.
+    for pattern in LOG_PATTERNS:
+        for path in log_dir.glob(pattern):
+            try:
+                oldest = path.stat().st_mtime
+                if path.suffix == ".jsonl":
+                    # Rotation preserves records verbatim. The first record
+                    # bounds their age even when the file was recently written.
+                    with path.open(encoding="utf-8-sig") as stream:
+                        try:
+                            stamp = json.loads(stream.readline()).get("timestamp")
+                            oldest = min(oldest, datetime.fromisoformat(stamp).timestamp())
+                        except (AttributeError, ValueError, TypeError):
+                            pass
+                expires_at = oldest + MAX_LOG_AGE_SECONDS
+                if expires_at <= now:
+                    path.unlink()
+                else:
+                    next_check = min(next_check, expires_at)
+            except FileNotFoundError:
+                continue
+    return next_check - now
 
 
 def cleanup_candidates(
@@ -20,13 +59,7 @@ def cleanup_candidates(
     """Return exact files eligible for removal; never delete from this function."""
     protected_resolved = {path.resolve() for path in protected}
     candidates: list[Path] = []
-    groups = (
-        ("session_*.jsonl", keep_sessions),
-        ("lhm_frequency_stream_*.jsonl", keep_streams),
-        ("lhm_telemetry_stream_*.jsonl", keep_streams),
-        ("cpu_probe_*.jsonl", keep_probes),
-    )
-    for pattern, keep in groups:
+    for pattern, keep in zip(LOG_PATTERNS, (keep_sessions, keep_streams, keep_streams, keep_probes, keep_probes)):
         # Timestamped filenames are the deterministic tie-breaker when NTFS
         # gives several rapidly-created files the same modification timestamp.
         files = sorted(

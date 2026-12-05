@@ -18,6 +18,7 @@ from pathlib import Path
 
 from adb_shell import has_forward
 from haf_protocol import EXPECTED_ACK, build_provisional_metric_frame
+from log_housekeeping import expire_logs
 
 TARGET_SERIAL = "1234567890ABCDEF"
 LOCAL_PORT = 18888
@@ -61,6 +62,7 @@ class EventLog:
         path: Path,
         listener=None,
         *,
+        enabled: bool = True,
         max_bytes: int = 5 * 1024 * 1024,
         backup_count: int = 2,
     ) -> None:
@@ -69,19 +71,29 @@ class EventLog:
         self.max_bytes = max_bytes
         self.backup_count = backup_count
         self._write_lock = threading.Lock()
-        path.parent.mkdir(parents=True, exist_ok=True)
+        self._enabled = enabled
+
+    def set_enabled(self, enabled: bool) -> None:
+        with self._write_lock:
+            self._enabled = enabled
+
+    def expire(self) -> float:
+        with self._write_lock:
+            return expire_logs(self.path.parent)
 
     def write(self, event: str, **details: object) -> None:
         record = {"timestamp": timestamp(), "event": event, **details}
-        line = json.dumps(record, sort_keys=True) + "\n"
         # Sensor and transport threads share this logger. Rotate under the same
         # lock used for writing so no JSON record is split or lost between files.
         with self._write_lock:
-            current_size = self.path.stat().st_size if self.path.exists() else 0
-            if current_size and current_size + len(line.encode("utf-8")) > self.max_bytes:
-                self._rotate()
-            with self.path.open("a", encoding="utf-8") as stream:
-                stream.write(line)
+            if self._enabled:
+                line = json.dumps(record, sort_keys=True) + "\n"
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                current_size = self.path.stat().st_size if self.path.exists() else 0
+                if current_size and current_size + len(line.encode("utf-8")) > self.max_bytes:
+                    self._rotate()
+                with self.path.open("a", encoding="utf-8") as stream:
+                    stream.write(line)
         if self.listener is not None:
             try:
                 self.listener(record)
