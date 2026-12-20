@@ -1,5 +1,7 @@
 ﻿# HAF 700 EVO Iris LCD Control
 
+Current version **v0.0.6**
+
 An unofficial Windows app for the Cooler Master HAF 700 EVO Iris LCD. Show live PC readings on the case display, customize the screen order, and control the LCD from your desktop.
 
 [Download the latest release](https://github.com/DeDaMrAzR/HAF700_EVO_Iris_LCD_control/releases/latest)
@@ -13,7 +15,7 @@ An unofficial Windows app for the Cooler Master HAF 700 EVO Iris LCD. Show live 
 - Keep the ring animation moving at normal speed during long live sessions.
 - Use **LCD ON** and **LCD OFF** to play the built-in startup and shutdown animations.
 - Start with Windows, connect automatically, and close the window to the notification area.
-- In v0.0.5, turn on **Save diagnostic logs (48 hours)** in Preferences when troubleshooting. Logging is off by default.
+- Turn on **Save diagnostic logs (48 hours)** in Preferences when troubleshooting. Logging is off by default.
 
 ## Installation
 

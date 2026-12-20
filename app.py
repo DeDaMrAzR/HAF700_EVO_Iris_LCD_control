@@ -644,6 +644,7 @@ class HafApp(tk.Tk):
     def _lhm_live_worker(self, stream: ElevatedFrequencyStream, stop: threading.Event) -> None:
         previous_cpu_ms: float | None = None
         previous_sample_time: datetime | None = None
+        missing_frequency = 0
         try:
             stream.start()
             while not stop.is_set():
@@ -666,6 +667,37 @@ class HafApp(tk.Tk):
                     # timer. Reading the string here makes the next complete
                     # snapshot the atomic boundary between two LCD modes.
                     live_mode = self.lhm_live_mode
+                    # A zero denominator makes only the weighted clock unavailable.
+                    # Keep consuming fresh snapshots, including during other modes.
+                    if weighted_clock is None:
+                        missing_frequency += 1
+                        if missing_frequency in (1, 3) or missing_frequency % 30 == 0:
+                            cores = sample.get("cores") or []
+                            weight = sum(core["load_percent"] for core in cores)
+                            reason = "no clock/load pairs" if not cores else "zero summed load"
+                            if "cores" not in sample or weight > 0:
+                                reason = "missing helper result"
+                            action = "frame skipped" if live_mode == FREQUENCY_MODE else "mode continues"
+                            detail = (
+                                f"CPU frequency unavailable ({reason}), sample={sample.get('timestamp')}, "
+                                f"pairs={len(cores)}, summed load={weight:.2f}%, "
+                                f"CPU total={sample.get('cpu_total_load_percent')}%, "
+                                f"consecutive={missing_frequency}, mode={live_mode}, {action}. "
+                                "Checking again on next sample."
+                            )
+                            self.after(0, self._append_activity, f"LHM WARNING: {detail}")
+                            self.device.log.write("lhm_frequency_unavailable", detail=detail)
+                        if live_mode == FREQUENCY_MODE:
+                            self.after(0, self._update_dashboard_from_sample, sample)
+                            continue
+                    elif missing_frequency:
+                        detail = (
+                            f"CPU frequency {weighted_clock:.1f} MHz after {missing_frequency} "
+                            f"missing sample(s), mode={live_mode}"
+                        )
+                        self.after(0, self._append_activity, f"LHM RECOVERED: {detail}")
+                        self.device.log.write("lhm_frequency_recovered", detail=detail)
+                        missing_frequency = 0
                     if live_mode == FREQUENCY_MODE:
                         value = select_load_weighted_frequency(sample)
                         if not MIN_MHZ <= value <= MAX_MHZ:
