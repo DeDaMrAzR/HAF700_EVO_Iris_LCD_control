@@ -18,6 +18,8 @@ CPU_USAGE = "CPU usage"
 GPU_USAGE = "GPU usage"
 RAM_USAGE = "RAM usage"
 CPU_FAN = "CPU fan"
+CLOCK = "Time & date"
+CLOCK_24 = "24h time & date"
 LIVE_MODES = (
     CPU_FREQUENCY,
     GPU_FREQUENCY,
@@ -30,6 +32,8 @@ LIVE_MODES = (
 )
 # Historical internal alias retained so older local imports do not break.
 LIVE_CPU_MODES = LIVE_MODES
+# Setting the LCD system time requires explicitly selecting the clock.
+DISPLAY_MODES = (*LIVE_MODES, CLOCK, CLOCK_24)
 
 
 @dataclass
@@ -58,7 +62,7 @@ class AppSettings:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             has_saved_modes = "cycle_modes" in data
-            modes = tuple(mode for mode in data.get("cycle_modes", LIVE_CPU_MODES) if mode in LIVE_CPU_MODES)
+            modes = tuple(mode for mode in data.get("cycle_modes", LIVE_CPU_MODES) if mode in DISPLAY_MODES)
             # The first QoL build stored only the three CPU modes because those
             # were all it could acquire. Upgrade that exact legacy default to
             # the new complete 1-7 sequence; custom future subsets stay intact.

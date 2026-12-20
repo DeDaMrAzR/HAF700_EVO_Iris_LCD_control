@@ -1,6 +1,6 @@
 ﻿# HAF 700 EVO Iris LCD Control
 
-Current version **v0.0.6**
+Current version **v0.0.7**
 
 An unofficial Windows app for the Cooler Master HAF 700 EVO Iris LCD. Show live PC readings on the case display, customize the screen order, and control the LCD from your desktop.
 
@@ -11,7 +11,7 @@ An unofficial Windows app for the Cooler Master HAF 700 EVO Iris LCD. Show live 
 ## Features
 
 - Show CPU and GPU frequency, temperature, and usage, plus RAM usage and CPU fan speed.
-- Arrange up to eight display slots. Cycle through them automatically or use **Next**.
+- Arrange up to ten display slots. Cycle through them automatically or use **Next**.
 - Keep the ring animation moving at normal speed during long live sessions.
 - Use **LCD ON** and **LCD OFF** to play the built-in startup and shutdown animations.
 - Start with Windows, connect automatically, and close the window to the notification area.
@@ -27,13 +27,20 @@ An unofficial Windows app for the Cooler Master HAF 700 EVO Iris LCD. Show live 
    python -m pip install -r .\requirements.txt
    ```
 
-4. Double-click `run_app.vbs`.
+4. Double-click `run_app.vbs` or `run_app.bat`.
 
-## Using the LCD
+## Clock displays
+
+Connect, select a clock and click **Apply to LCD**. Neither standalone clock requires LHM. You can also add either clock to the display order.
+
+- **Time & date** uses the LCD’s built-in 12-hour clock and shows the month, day and weekday. Iris requests a time and timezone sync from your PC, then the LCD keeps time on its own. If your UTC offset includes a fraction of an hour, Iris skips the sync and uses the LCD’s existing time.
+- **24h time & date** shows your PC’s local time and date on one line, for example `19:31  20.12.`. Keep Iris running and connected for minute updates. This mode leaves the LCD’s system clock unchanged.
+
+## Live sensor cycle
 
 1. Select **Connect**, then **Start LHM live**. Windows may ask for permission to read hardware sensors.
 2. Choose the display order. Set unused slots to **Off**. Enable **Cycle selected displays** to rotate automatically, or use **Next** to change screens yourself.
-3. In **Startup and window**, choose the options you want and select **Save preferences**.
+3. In **Preferences**, choose the options you want and select **Save preferences**.
 
 Use **Clean old logs...** to preview and remove older activity logs.
 

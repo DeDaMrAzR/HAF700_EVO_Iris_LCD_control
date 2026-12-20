@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from adb_shell import has_forward
-from haf_protocol import EXPECTED_ACK, build_provisional_metric_frame
+from haf_protocol import EXPECTED_ACK, build_provisional_metric_frame, build_time_sync
 from log_housekeeping import expire_logs
 
 TARGET_SERIAL = "1234567890ABCDEF"
@@ -47,6 +47,13 @@ def parse_lcd_ui_dump(output: str) -> dict[str, str]:
         raise ValueError("uiautomator output contains no hierarchy XML")
     root = ET.fromstring(output[start : end + len("</hierarchy>")])
     by_resource = {node.attrib.get("resource-id", ""): node.attrib.get("text", "") for node in root.iter("node")}
+    clock = "com.magic.box:id/time_view_layout_"
+    title = by_resource.get("com.magic.box:id/logo_view_layout_noScrollTitle")
+    if title:
+        return {"value": title, "title": "Logo text", "unit": ""}
+    if clock + "hourValue" in by_resource:
+        hour, minute, date, week = (by_resource.get(clock + key, "") for key in ("hourValue", "minValue", "date", "week"))
+        return {"value": f"{hour}:{minute}", "title": "Time & date", "unit": date.strip().replace("\n", "/") + " " + week}
     if LCD_VALUE_RESOURCE not in by_resource:
         raise ValueError("LCD value TextView is absent from the active UI hierarchy")
     return {
@@ -408,9 +415,19 @@ class HafDevice:
         self.log.write("lcd_ui_read", **state, evidence_level="android_view_tree")
         return state
 
-    def send(self, frame: bytes, *, expect_ack: bool) -> bytes:
+    def send(self, frame: bytes, *, expect_ack: bool, sync_at: datetime | None = None) -> bytes:
         if not self.connected:
             raise RuntimeError("Connect to the HAF device first")
+        # SYNC_TIME has no reply. Keep it and the following display command
+        # ordered on the same socket. Only the manual display command ACKs.
+        prefix = b""
+        if sync_at is not None:
+            try:
+                prefix = build_time_sync(sync_at)
+            except ValueError as exc:
+                self.log.write("clock_sync_skipped", reason=str(exc))
+            else:
+                self.log.write("clock_sync_requested", local_time=sync_at.isoformat(), frame_hex=prefix.hex().upper())
         self.log.write(
             "frame_send_started",
             serial=TARGET_SERIAL,
@@ -422,10 +439,10 @@ class HafDevice:
                 self._close_live_socket("persistent_command")
                 with socket.create_connection(("127.0.0.1", LOCAL_PORT), timeout=3.0) as connection:
                     connection.settimeout(3.0)
-                    connection.sendall(frame)
+                    connection.sendall(prefix + frame)
                     acknowledgement = connection.recv(64)
             else:
-                self._send_live_persistent(frame)
+                self._send_live_persistent(prefix + frame)
                 acknowledgement = b""
         except Exception as exc:
             self.log.write(

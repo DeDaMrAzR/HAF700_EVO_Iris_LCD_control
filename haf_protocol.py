@@ -6,9 +6,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 SYNC = bytes.fromhex("800001")
 EXPECTED_ACK = bytes.fromhex("128000010000")
 CPU_MODE = 1
+CLOCK_MODE = 16
+LOGO_MODE = 18
 MIN_MHZ = 0
 MAX_MHZ = 9990
 CPU_TEMPERATURE_MODE = 3
@@ -98,8 +102,32 @@ def build_provisional_metric_frame(mode: int, value: int, *, persist: bool) -> b
     )
 
 
+def build_clock_frame(*, persist: bool) -> bytes:
+    # TimeView value 1 enables the digital time, month, day and weekday.
+    return _build_mode_frame(CLOCK_MODE, 1, style_minimum=0, style_maximum=0, persist=persist)
+
+
+def build_clock_24_frame(now: datetime, *, persist: bool) -> tuple[bytes, str]:
+    # LogoView centers one non-scrolling line, limited to 300dp at 60sp.
+    text = now.strftime("%H:%M  %d.%m.")
+    frame = _build_mode_frame(LOGO_MODE, 0, style_minimum=0, style_maximum=0,
+                              persist=persist, text=text.encode("ascii"))
+    return frame, text
+
+
+def build_time_sync(now: datetime) -> bytes:
+    """Stock TimeInstruction takes epoch milliseconds and a signed UTC offset in hours."""
+    offset = now.utcoffset()
+    if offset is None or offset.total_seconds() % 3600:
+        raise ValueError("LCD time sync requires a whole-hour UTC offset")
+    body = int(now.timestamp() * 1000).to_bytes(8, "big", signed=True)
+    body += int(offset.total_seconds() // 3600).to_bytes(1, "big", signed=True)
+    return b"\xfc" + SYNC + len(body).to_bytes(2, "big") + body
+
+
 def _build_mode_frame(
-    mode: int, current_value: int, *, style_minimum: int, style_maximum: int, persist: bool
+    mode: int, current_value: int, *, style_minimum: int, style_maximum: int, persist: bool,
+    text: bytes = b"",
 ) -> bytes:
     body = b"".join(
         (
@@ -109,7 +137,8 @@ def _build_mode_frame(
             style_maximum.to_bytes(2, "big"),
             bytes.fromhex("0000000000"),
             bytes.fromhex("FFFFFFFF"),
-            bytes.fromhex("00"),
+            bytes((len(text),)),
+            text,
             bytes.fromhex("03"),
             bytes.fromhex("FF000000"),
             bytes.fromhex("0000"),

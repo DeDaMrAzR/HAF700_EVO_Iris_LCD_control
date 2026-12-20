@@ -4,5 +4,5 @@
 
 """Single authoritative application version used by the GUI and release CI."""
 
-__version__ = "0.0.6"
+__version__ = "0.0.7"
 LOCAL_TEST = None

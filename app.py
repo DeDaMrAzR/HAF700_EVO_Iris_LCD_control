@@ -19,7 +19,7 @@ from tkinter import messagebox, ttk
 
 from PIL import Image, ImageTk
 
-from app_state import AppSettings, DisplayCycle, MetricStats
+from app_state import AppSettings, CLOCK, CLOCK_24, DISPLAY_MODES as LIVE_MODES, DisplayCycle, MetricStats
 
 from cpu_sensors import (
     ElevatedFrequencyStream,
@@ -42,6 +42,10 @@ from haf_device import (
     WAKE_STABILIZATION_SECONDS,
 )
 from haf_protocol import (
+    CLOCK_MODE,
+    LOGO_MODE,
+    build_clock_24_frame,
+    build_clock_frame,
     MAX_MHZ,
     MAX_TEMPERATURE_C,
     MIN_MHZ,
@@ -64,16 +68,6 @@ CPU_USAGE_MODE = "CPU usage"
 GPU_USAGE_MODE = "GPU usage"
 RAM_USAGE_MODE = "RAM usage"
 CPU_FAN_MODE = "CPU fan"
-LIVE_MODES = (
-    FREQUENCY_MODE,
-    GPU_FREQUENCY_MODE,
-    TEMPERATURE_MODE,
-    GPU_TEMPERATURE_MODE,
-    CPU_USAGE_MODE,
-    GPU_USAGE_MODE,
-    RAM_USAGE_MODE,
-    CPU_FAN_MODE,
-)
 CYCLE_SLOT_OFF = "Off"
 MODE_CONFIGS = {
     FREQUENCY_MODE: (1, MIN_MHZ, MAX_MHZ, 1500, "MHz", "extended range"),
@@ -89,6 +83,8 @@ MODE_CONFIGS = {
     "Case fan 3": (11, 0, 10000, 1000, "RPM", "confirmed"),
     "Case fan 4": (12, 0, 10000, 1000, "RPM", "confirmed"),
     "Case fan 5": (13, 0, 10000, 1000, "RPM", "confirmed"),
+    CLOCK: (CLOCK_MODE, 1, 1, 1, "", "experimental"),
+    CLOCK_24: (LOGO_MODE, 0, 0, 0, "", "experimental"),
 }
 class HafApp(tk.Tk):
     def __init__(self) -> None:
@@ -127,6 +123,7 @@ class HafApp(tk.Tk):
         self._lhm_stream: ElevatedFrequencyStream | None = None
         self.lhm_live_mode: str | None = None
         self.last_expected_lcd: str | None = None
+        self._clock_after_id: str | None = None
         self.metric_stats = {
             FREQUENCY_MODE: MetricStats(),
             GPU_FREQUENCY_MODE: MetricStats(),
@@ -226,7 +223,11 @@ class HafApp(tk.Tk):
         elif event == "frame_sent" and not record.get("expect_ack"):
             lines.append("TX  completed; live response frame does not require an ACK")
 
-        if event == "connected":
+        if event == "clock_sync_requested":
+            lines.append(f"LCD time sync requested: {record['local_time']} (no sync ACK)")
+        elif event == "clock_sync_skipped":
+            lines.append(f"LCD time sync skipped: {record['reason']}. Using the LCD's own time.")
+        elif event == "connected":
             lines.append(
                 f"ADB forward ready: localhost:{record.get('local_port')} -> "
                 f"{record.get('serial')}:{record.get('device_port')}"
@@ -312,7 +313,7 @@ class HafApp(tk.Tk):
         content.add(right, weight=2)
 
         header = ttk.Frame(left)
-        header.pack(fill="x", pady=(0, 16))
+        header.pack(fill="x", pady=(0, 8))
         header_text = ttk.Frame(header)
         header_text.pack(side="left", fill="x", expand=True)
         ttk.Label(header_text, text="HAF 700 EVO Iris", style="Title.TLabel").pack(anchor="w")
@@ -323,9 +324,9 @@ class HafApp(tk.Tk):
         ).pack(anchor="w")
 
         connection = ttk.LabelFrame(
-            left, text="Device connection", padding=12, style="Section.TLabelframe"
+            left, text="Device connection", padding=(12, 8), style="Section.TLabelframe"
         )
-        connection.pack(fill="x", pady=(0, 14))
+        connection.pack(fill="x", pady=(0, 7))
         ttk.Label(connection, text=f"ADB serial  {TARGET_SERIAL}").pack(side="left")
         self.connection_label = ttk.Label(
             connection,
@@ -343,9 +344,9 @@ class HafApp(tk.Tk):
         self.connect_button.pack(side="right")
 
         controls = ttk.LabelFrame(
-            left, text="Display", padding=14, style="Section.TLabelframe"
+            left, text="Display", padding=(14, 8), style="Section.TLabelframe"
         )
-        controls.pack(fill="x", pady=(0, 14))
+        controls.pack(fill="x", pady=(0, 7))
         ttk.Label(controls, text="Mode").grid(row=0, column=0, sticky="w")
         self.mode_selector = ttk.Combobox(
             controls,
@@ -355,7 +356,7 @@ class HafApp(tk.Tk):
             width=32,
         )
         self.mode_selector.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(12, 0))
-        self.mode_selector.bind("<<ComboboxSelected>>", self._mode_changed)
+        self.mode.trace_add("write", self._mode_changed)
 
         self.value_label = ttk.Label(controls, text="Displayed frequency (MHz)")
         self.value_label.grid(row=1, column=0, sticky="w", pady=(12, 0))
@@ -379,9 +380,9 @@ class HafApp(tk.Tk):
         controls.columnconfigure(1, weight=1)
 
         dashboard = ttk.LabelFrame(
-            left, text="Live dashboard", padding=12, style="Section.TLabelframe"
+            left, text="Live dashboard", padding=(12, 8), style="Section.TLabelframe"
         )
-        dashboard.pack(fill="x", pady=(0, 14))
+        dashboard.pack(fill="x", pady=(0, 7))
         metric_specs = (
             (FREQUENCY_MODE, "CPU FREQUENCY", 6000.0, " MHz"),
             (GPU_FREQUENCY_MODE, "GPU FREQUENCY", 6000.0, " MHz"),
@@ -426,26 +427,26 @@ class HafApp(tk.Tk):
         cycle_slot_frame.grid(row=4, column=0, columnspan=4, sticky="ew", padx=4)
         for index, variable in enumerate(self.cycle_slot_vars):
             slot = ttk.Frame(cycle_slot_frame)
-            slot.grid(row=index // 4, column=index % 4, sticky="ew", padx=(0, 8), pady=2)
+            slot.grid(row=index // 5, column=index % 5, sticky="ew", padx=(0, 4), pady=2)
             ttk.Label(slot, text=f"{index + 1}").pack(side="left", padx=(0, 4))
             selector = ttk.Combobox(
                 slot,
                 textvariable=variable,
                 values=(CYCLE_SLOT_OFF, *LIVE_MODES),
                 state="readonly",
-                width=18,
+                width=15,
             )
             selector.pack(side="left", fill="x", expand=True)
             selector.bind("<<ComboboxSelected>>", self._cycle_slots_changed)
-            cycle_slot_frame.columnconfigure(index % 4, weight=1)
+            cycle_slot_frame.columnconfigure(index % 5, weight=1)
         ttk.Label(dashboard, textvariable=self.cycle_status, style="Subtitle.TLabel").grid(
             row=5, column=0, columnspan=4, sticky="w", padx=4, pady=(7, 0)
         )
 
         sensors = ttk.LabelFrame(
-            left, text="CPU sensors", padding=14, style="Section.TLabelframe"
+            left, text="CPU sensors", padding=(14, 8), style="Section.TLabelframe"
         )
-        sensors.pack(fill="x", pady=(0, 14))
+        sensors.pack(fill="x", pady=(0, 7))
         ttk.Label(sensors, textvariable=self.sensor_status, wraplength=420).pack(
             side="left", fill="x", expand=True
         )
@@ -463,9 +464,9 @@ class HafApp(tk.Tk):
         self.lhm_start_button.pack(side="right", padx=(12, 0))
 
         advanced = ttk.LabelFrame(
-            left, text="Tests and recovery", padding=14, style="Section.TLabelframe"
+            left, text="Tests and recovery", padding=(14, 8), style="Section.TLabelframe"
         )
-        advanced.pack(fill="x", pady=(0, 14))
+        advanced.pack(fill="x")
         ttk.Label(advanced, text="Restart Android LCD controller").grid(
             row=0, column=0, sticky="w"
         )
@@ -554,6 +555,7 @@ class HafApp(tk.Tk):
         self.disconnect_button.configure(state="normal" if connected else "disabled")
         self.reboot_button.configure(state="normal" if connected else "disabled")
         if not connected:
+            self._stop_clock_24()
             self.last_expected_lcd = None
             self._update_lcd_power_state(None)
         else:
@@ -601,9 +603,10 @@ class HafApp(tk.Tk):
         if selected not in LIVE_MODES:
             messagebox.showerror(
                 "Unsupported live mode",
-                "Select one of the live display modes 1-8 before starting LHM.",
+                "Select a live sensor mode (1–8) or either clock before starting LHM.",
             )
             return
+        self._stop_clock_24()
         self.lhm_live_mode = selected
         self.lhm_live_running = True
         self._lhm_live_stop = threading.Event()
@@ -645,6 +648,9 @@ class HafApp(tk.Tk):
         previous_cpu_ms: float | None = None
         previous_sample_time: datetime | None = None
         missing_frequency = 0
+        clock_visible = False
+        last_clock_text = None
+        clock_offset = None
         try:
             stream.start()
             while not stop.is_set():
@@ -667,6 +673,10 @@ class HafApp(tk.Tk):
                     # timer. Reading the string here makes the next complete
                     # snapshot the atomic boundary between two LCD modes.
                     live_mode = self.lhm_live_mode
+                    if live_mode != CLOCK or self._lcd_transmission_paused.is_set():
+                        clock_visible = False
+                    if live_mode != CLOCK_24 or self._lcd_transmission_paused.is_set():
+                        last_clock_text = None
                     # A zero denominator makes only the weighted clock unavailable.
                     # Keep consuming fresh snapshots, including during other modes.
                     if weighted_clock is None:
@@ -698,7 +708,29 @@ class HafApp(tk.Tk):
                         self.after(0, self._append_activity, f"LHM RECOVERED: {detail}")
                         self.device.log.write("lhm_frequency_recovered", detail=detail)
                         missing_frequency = 0
-                    if live_mode == FREQUENCY_MODE:
+                    if live_mode == CLOCK_24:
+                        frame, expected = build_clock_24_frame(datetime.now(), persist=False)
+                        if expected == last_clock_text:
+                            self.after(0, self._update_dashboard_from_sample, sample)
+                            continue
+                        value = expected
+                        metric_message = f"24h clock text {expected}"
+                        strategy = "stock_logo_text"
+                        source_identifier = "pc_local_time"
+                    elif live_mode == CLOCK:
+                        # Android advances its own clock on TIME_TICK. Send the
+                        # view on entry and resync only if the PC offset changes.
+                        now = datetime.now().astimezone()
+                        if clock_visible and clock_offset == now.utcoffset():
+                            self.after(0, self._update_dashboard_from_sample, sample)
+                            continue
+                        frame = build_clock_frame(persist=False)
+                        expected = "stock clock"
+                        value = 1
+                        metric_message = f"Time & date, PC local time {now:%Y-%m-%d %H:%M %z}"
+                        strategy = "stock_time_view"
+                        source_identifier = "system_clock"
+                    elif live_mode == FREQUENCY_MODE:
                         value = select_load_weighted_frequency(sample)
                         if not MIN_MHZ <= value <= MAX_MHZ:
                             raise ValueError(f"LHM sample {value} MHz is outside {MIN_MHZ}-{MAX_MHZ} MHz")
@@ -813,6 +845,8 @@ class HafApp(tk.Tk):
                             "MHz" if live_mode in (FREQUENCY_MODE, GPU_FREQUENCY_MODE)
                             else "C" if live_mode in (TEMPERATURE_MODE, GPU_TEMPERATURE_MODE)
                             else "RPM" if live_mode == CPU_FAN_MODE
+                            else "clock style" if live_mode == CLOCK
+                            else "text" if live_mode == CLOCK_24
                             else "%"
                         ),
                         helper_process_cpu_milliseconds=cpu_ms,
@@ -840,7 +874,17 @@ class HafApp(tk.Tk):
                     if stop.is_set() or not self.connected_ui:
                         break
                     try:
-                        self.device.send(frame, expect_ack=False)
+                        if self.lhm_live_mode != live_mode:
+                            continue
+                        if live_mode == CLOCK:
+                            sync_at = now if clock_offset != now.utcoffset() else None
+                            self.device.send(frame, expect_ack=False, sync_at=sync_at)
+                            clock_visible = True
+                            clock_offset = now.utcoffset()
+                        else:
+                            self.device.send(frame, expect_ack=False)
+                            if live_mode == CLOCK_24:
+                                last_clock_text = expected
                     except ConnectionError as exc:
                         self.after(0, self._live_connection_lost, stream, str(exc))
                         break
@@ -1051,11 +1095,25 @@ class HafApp(tk.Tk):
         self._display_cycle = None
         self.cycle_status.set("Cycle off")
 
-    def _mode_changed(self, _event=None) -> None:
+    def _mode_changed(self, *_args) -> None:
         mode, minimum, maximum, default, unit, confidence = MODE_CONFIGS[self.mode.get()]
+        if self.mode.get() in (CLOCK, CLOCK_24):
+            self.spin.grid_remove()
+            if self.mode.get() == CLOCK_24:
+                self.value_label.configure(text="PC local time · HH:MM  DD.MM.")
+                if not self.lhm_live_running:
+                    self.status.set("24h clock uses PC time. Keep Iris running for minute updates.")
+                return
+            self.value_label.configure(text="Sync LCD to PC time & date")
+            if not self.lhm_live_running:
+                self.status.set("Time & date selected. Apply sets the LCD clock and UTC offset.")
+            return
+        self.spin.grid()
         self.value_label.configure(text=f"Displayed value ({unit})")
         self.spin.configure(from_=minimum, to=maximum)
         self.value.set(default)
+        if self.lhm_live_running:
+            return
         self.status.set(
             f"{self.mode.get()} selected; APK mode {mode}, {confidence} control path"
         )
@@ -1334,6 +1392,9 @@ class HafApp(tk.Tk):
             self.status.set("LCD ON complete; startup animation ended and live TX resumed")
         else:
             self.status.set("LCD ON complete; startup animation ended and the LCD is ready")
+            if self._clock_after_id is not None:
+                self._stop_clock_24()
+                self._refresh_clock_24()
         self._append_activity(
             f"LCD ON COMPLETE: wakefulness={state[0]}; restored_mode={self._power_resume_mode}; "
             f"TX={'resumed' if self.lhm_live_running else 'idle'}"
@@ -1369,6 +1430,9 @@ class HafApp(tk.Tk):
 
     def _show_lcd_ui_state(self, state: dict[str, str]) -> None:
         actual = state.get("value", "")
+        if state.get("title") == CLOCK:
+            self._append_activity(f"LCD UI TREE clock={actual} {state['unit']} (stock 12-hour display)")
+            return
         expected = self.last_expected_lcd
         match = "MATCH" if expected is not None and actual == expected else "DIFFERENT/UNKNOWN"
         self._append_activity(
@@ -1386,10 +1450,56 @@ class HafApp(tk.Tk):
             raise ValueError(f"Value must be between {minimum} and {maximum} {unit}")
         return value
 
+    def _stop_clock_24(self) -> None:
+        if self._clock_after_id is not None:
+            self.after_cancel(self._clock_after_id)
+            self._clock_after_id = None
+
+    def _refresh_clock_24(self) -> None:
+        """Standalone text mode needs a PC update each minute, without LHM."""
+        self._clock_after_id = None
+        if not self.connected_ui or self._exiting:
+            return
+        if self._lcd_transmission_paused.is_set():
+            self._clock_after_id = self.after(1000, self._refresh_clock_24)
+            return
+        try:
+            sent_at = datetime.now()
+            frame, text = build_clock_24_frame(sent_at, persist=True)
+            self.device.send(frame, expect_ack=True)
+            self.last_expected_lcd = text
+            self.status.set(f"24h clock acknowledged: {text} (PC local time)")
+        except ConnectionError as exc:
+            self._lcd_connection_lost(str(exc))
+            return
+        except Exception as exc:
+            self.status.set(f"24h clock stopped: {exc}")
+            return
+        if not self.lhm_live_running:
+            remaining = 60000 - sent_at.second * 1000 - sent_at.microsecond // 1000
+            elapsed = int((datetime.now() - sent_at).total_seconds() * 1000)
+            self._clock_after_id = self.after(max(1, remaining - max(0, elapsed)), self._refresh_clock_24)
+
     def _apply(self) -> None:
         try:
-            value = self._validated_value()
             selected = self.mode.get()
+            if selected == CLOCK_24:
+                if self._lcd_transmission_paused.is_set():
+                    self.status.set("Clock display paused during LCD power transition")
+                    return
+                self._stop_clock_24()
+                self._refresh_clock_24()
+                return
+            if selected == CLOCK:
+                if self._lcd_transmission_paused.is_set():
+                    self.status.set("Clock display paused during LCD power transition")
+                    return
+                self.device.send(build_clock_frame(persist=True), expect_ack=True, sync_at=datetime.now().astimezone())
+                self._stop_clock_24()
+                self.last_expected_lcd = None
+                self.status.set("Clock mode acknowledged. Check time and date on the LCD.")
+                return
+            value = self._validated_value()
             mode, _minimum, _maximum, _default, unit, _confidence = MODE_CONFIGS[selected]
             if selected == FREQUENCY_MODE:
                 frame = build_cpu_frequency_frame(value, persist=True, ring_profile="stock")
@@ -1398,6 +1508,7 @@ class HafApp(tk.Tk):
             else:
                 frame = build_provisional_metric_frame(mode, value, persist=True)
             self.device.send(frame, expect_ack=True)
+            self._stop_clock_24()
             displayed = f"{value / 1000:.2f} GHz" if unit == "MHz" else f"{value} {unit}"
             self.last_expected_lcd = self._format_expected_frequency(value) if unit == "MHz" else str(value)
             self.status.set(f"ACK confirmed; LCD {selected} persisted at {displayed}")
@@ -1541,6 +1652,7 @@ class HafApp(tk.Tk):
 
     def _exit_application(self) -> None:
         self._exiting = True
+        self._stop_clock_24()
         if self._log_expiry_id is not None:
             self.after_cancel(self._log_expiry_id)
         if self._connection_check_id is not None:
